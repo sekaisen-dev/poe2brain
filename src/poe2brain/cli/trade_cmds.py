@@ -991,6 +991,13 @@ def trade_check_cmd(
             console.print(
                 f"  Market range: min={min_ex} Ex | median={med_ex} Ex ({n_list} listings)"
             )
+        if data.get("price_range_low_exalted") is not None:
+            console.print(
+                f"  Price range: {data['price_range_low_exalted']:g}–"
+                f"{data['price_range_high_exalted']:g} Ex (confidence: {data['confidence']})"
+            )
+        for note in data.get("market_fit") or []:
+            console.print(f"  {note}", markup=False)
         if data.get("query_strategy"):
             relax = int(data.get("relaxation_steps") or 0)
             relax_note = f" (relaxed {relax}x)" if relax > 0 else ""
@@ -1607,6 +1614,13 @@ def trade_link_cmd(
             ),
         ),
     ] = None,
+    weight_group: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--weight-group",
+            help='Repeat for independent sums, e.g. {"stats":{"life":1},"min":50}.',
+        ),
+    ] = None,
     weight: Annotated[
         list[str] | None,
         typer.Option(
@@ -1929,6 +1943,7 @@ def trade_link_cmd(
             min_any_match=min_any,
             max_any_match=max_any,
             count_groups=parsed_cg,
+            weight_groups=[_json.loads(raw) for raw in weight_group] if weight_group else None,
             weighted_stats=weight,
             min_weight=min_weight,
             max_weight=max_weight,

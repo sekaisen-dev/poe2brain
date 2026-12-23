@@ -123,6 +123,7 @@ class PriceDistribution(Poe2Model):
     median_exalted: float | None = None
     p75_exalted: float | None = None
     securable_min_exalted: float | None = None
+    securable_p10_exalted: float | None = None
     securable_median_exalted: float | None = None
     securable_median_gold_fee: int | None = None
 
@@ -157,3 +158,5 @@ class PriceCheckResult(Poe2Model):
     confidence: str | None = None
     market_fit: list[str] = Field(default_factory=list)
     own_listings: list[TradeListing] = Field(default_factory=list)
+    # Fetched offers left out because their base needs an attribute the item does not need.
+    other_attribute_offers: int = 0

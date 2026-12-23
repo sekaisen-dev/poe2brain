@@ -304,6 +304,19 @@ def parse_fetch_item(item_obj: Mapping[str, Any]) -> ParsedItem:
     mirrored = bool(item_obj.get("duplicated", False) or item_obj.get("mirrored", False))
     fractured_flag = bool(item_obj.get("fractured", False))
     veiled_flag = bool(item_obj.get("veiled", False))
+    veiled_sides: list[AffixSide] = []
+    raw_veiled_mods = item_obj.get("veiledMods")
+    if isinstance(raw_veiled_mods, Sequence) and not isinstance(raw_veiled_mods, (str, bytes)):
+        for entry in raw_veiled_mods:
+            text = str(entry).lower()
+            if "prefix" in text:
+                veiled_sides.append(AffixSide.PREFIX)
+            elif "suffix" in text:
+                veiled_sides.append(AffixSide.SUFFIX)
+            else:
+                veiled_sides.append(AffixSide.NONE)
+        if veiled_sides:
+            veiled_flag = True
 
     reqs = _parse_requirements(item_obj.get("requirements"))
     props = _parse_properties(item_obj.get("properties"))
@@ -316,6 +329,7 @@ def parse_fetch_item(item_obj: Mapping[str, Any]) -> ParsedItem:
         for line in skill_lines
     )
     raw_socks = item_obj.get("sockets")
+    rune_names = []
     if rarity == ItemRarity.GEM:
         rune_sockets = 0
         gem_sockets = (
@@ -324,7 +338,9 @@ def parse_fetch_item(item_obj: Mapping[str, Any]) -> ParsedItem:
             else None
         )
     else:
-        rune_sockets = extract_rune_sockets(item_obj)
+        rune_sockets, rune_names = extract_socketed_rune_names(
+            item_obj, extract_rune_sockets(item_obj)
+        )
         gem_sockets = None
 
     pdps = _safe_float(ext.get("pdps"))
@@ -375,6 +391,7 @@ def parse_fetch_item(item_obj: Mapping[str, Any]) -> ParsedItem:
         critical_hit_chance=props.get("crit"),
         reload_time=props.get("reload_time"),
         rune_sockets=rune_sockets,
+        socketed_runes=[name for name in rune_names if name != "None"],
         gem_level=props.get("gem_level"),
         gem_sockets=gem_sockets,
         requirements=reqs,
@@ -383,6 +400,7 @@ def parse_fetch_item(item_obj: Mapping[str, Any]) -> ParsedItem:
         fractured=fractured_flag,
         mirrored=mirrored,
         veiled_desecrated=veiled_flag,
+        veiled_sides=veiled_sides,
         granted_skills=[line.partition(":")[2].strip() for line in skill_lines],
         mods=mods,
         note=str(item_obj.get("note")) if item_obj.get("note") else None,
@@ -491,6 +509,8 @@ def deduplicate_listings_by_account(
 
 # Fewer instant-buyout comparables than this makes a price uncertain.
 MIN_CONFIDENT_COMPARABLES = 5
+# Listings to look through for enough comparables with the same attributes.
+MAX_ATTRIBUTE_FETCH = 40
 
 
 def summarize_price_check(
@@ -611,6 +631,7 @@ def summarize_price_check(
         median_exalted=med_ex,
         p75_exalted=p75_ex,
         securable_min_exalted=sec_min_ex,
+        securable_p10_exalted=_quantile(securable_prices, 0.10),
         securable_median_exalted=sec_med_ex,
         securable_median_gold_fee=sec_med_gold_fee,
     )
@@ -1074,13 +1095,31 @@ class Trade2Client:
             max_items=fetch_cap,
             browser_url=search_res.trade_url,
         )
+        other_attributes = 0
         if allowed_attributes:
-            # Bases needing an attribute the priced item does not need sell to other builds.
-            raw_fetched = [
-                entry
-                for entry in raw_fetched
-                if not needs_other_attributes(entry, allowed_attributes)
-            ]
+            # Bases needing an attribute the priced item does not need sell to other builds. They
+            # can fill the cheapest results, so look further down the list when few are left.
+            def fitting(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                nonlocal other_attributes
+                kept = [e for e in entries if not needs_other_attributes(e, allowed_attributes)]
+                other_attributes += len(entries) - len(kept)
+                return kept
+
+            raw_fetched = fitting(raw_fetched)
+            ids = _dedupe_ids(search_res.result, max_items=MAX_ATTRIBUTE_FETCH)
+            for start in range(fetch_cap, len(ids), TRADE2_MAX_FETCH_BATCH):
+                if len(raw_fetched) >= TRADE2_MAX_FETCH_BATCH:
+                    break
+                try:
+                    page = self.fetch(
+                        ids[start : start + TRADE2_MAX_FETCH_BATCH],
+                        query_id=search_res.id,
+                        browser_url=search_res.trade_url,
+                    )
+                except httpx.HTTPError:
+                    # Rate limit or network trouble: price the offers already found.
+                    break
+                raw_fetched += fitting(page)
         listings = [
             row
             for row in self.parse_listings(raw_fetched, league=league, currency_rates=rates_map)
@@ -1088,20 +1127,29 @@ class Trade2Client:
         ]
         # The player's own listings are shown apart and never count as market data.
         listings, own_rows = split_own_listings(listings, exclude_accounts or ())
+        ranked = None
+        priced = listings
+        if can_score_publicly(body) or (capped and "price" not in body["sort"]):
+            ranked = rank_listings(listings, raw_fetched, body)
+            # A budget search adds a single soft preference for ranking only.
+            # Independent sums constrain the actual pool of comparable offers.
+            if sum(g["type"] == "weight" for g in body["query"]["stats"]) > 1:
+                valid_ids = {row.listing_id for row in ranked}
+                priced = [row for row in listings if row.listing_id in valid_ids]
         report = summarize_price_check(
-            listings,
+            priced,
             league=league,
             query_id=search_res.id,
             trade_url=search_res.trade_url,
             total_matches=search_res.total,
             divine_exalted=div_ex,
         )
-        if can_score_publicly(body) or (capped and "price" not in body["sort"]):
-            ranked = rank_listings(listings, raw_fetched, body)
+        if ranked is not None:
             report.listings = ranked[:limit]
             report.securable_listings = [row for row in ranked if row.is_instant_buyout]
             report.whisper_listings = [row for row in ranked if row.sale_type == SaleType.WHISPER]
         report.own_listings = own_rows
+        report.other_attribute_offers = other_attributes
         return report
 
 
