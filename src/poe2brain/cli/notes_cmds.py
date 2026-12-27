@@ -26,7 +26,12 @@ def show(
         typer.echo(data["rules"].rstrip() + "\n")
         typer.echo(data["notes"].rstrip() + "\n")
         for char in data["characters"]:
-            typer.echo(char["text"].rstrip() + "\n")
+            fields = ", ".join(f"{k}: {v}" for k, v in char["fields"].items())
+            typer.echo(char.get("text", f"{char['file']}: {fields or 'no fields'}").rstrip() + "\n")
+        if len(data["characters"]) > 1:
+            typer.echo("Use --character NAME for a character's full text.")
+        if "missing_character" in data:
+            typer.echo(f"No notes for {data['missing_character']} yet.")
 
     _run_cli(json_output, lambda: read_notes(character), _render)
 
