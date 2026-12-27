@@ -1046,12 +1046,30 @@ return function(ctx)
 		return fallback or false, gemName(mainGem), fallback and gemName(fallbackGem)
 	end
 
+	-- Whether PoB2 takes the off-hand item away when `item` goes into the main hand slot.
+	local function displacesOffhand(tab, slotName, item, offhand, offhandSlot)
+		local key = "poe2brainCandidate"
+		tab.items[key] = item
+		local set = setmetatable({ [slotName] = { selItemId = key } }, { __index = tab.activeItemSet })
+		local ok, fits = pcall(tab.IsItemValidForSlot, tab, offhand, offhandSlot, set)
+		tab.items[key] = nil
+		return ok and not fits
+	end
+
 	-- Name of the group's skill if it goes away with the replaced item, and whether the character
 	-- has no other source of it. A granted group does not survive without its grant.
 	function ctx.skillLostWithItem(build, groupIndex, slotName, previous, item)
-		local groups = build.skillsTab.socketGroupList
+		local tab, groups = build.itemsTab, build.skillsTab.socketGroupList
 		local group = groups[groupIndex]
-		if not (previous and group and group.slot == slotName and group.source == previous.modSource) then return nil end
+		local offhandSlot = slotName:gsub("^Weapon 1", "Weapon 2")
+		local offhand = offhandSlot ~= slotName and tab.items[tab.slots[offhandSlot].selItemId]
+		if offhand and not displacesOffhand(tab, slotName, item, offhand, offhandSlot) then offhand = nil end
+		-- An off-hand shared with another weapon set stays there.
+		local function isGone(g)
+			return previous and g.source == previous.modSource
+				or offhand and g.source == offhand.modSource and g.slot == offhandSlot
+		end
+		if not (group and isGone(group) and (group.slot == slotName or group.slot == offhandSlot)) then return nil end
 		for _, grant in ipairs(item.grantedSkills) do
 			if grant.skillId == group.gemList[1].skillId then return nil end
 		end
@@ -1059,7 +1077,7 @@ return function(ctx)
 		local flag = "set" .. (ctx.slotWeaponSetNumber(slotName) or build.calcsTab.mainEnv.weaponSet)
 		local last = true
 		for _, other in ipairs(groups) do
-			if other.source ~= group.source and other.enabled then
+			if not isGone(other) and other.enabled then
 				for _, otherGem in ipairs(other.gemList) do
 					if otherGem.skillId == gem.skillId and otherGem.enabled then
 						if other[flag] ~= false then return nil end
